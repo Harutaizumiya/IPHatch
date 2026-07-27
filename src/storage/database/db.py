@@ -17,10 +17,10 @@ except Exception:
 def get_db_url() -> str:
     """Build database URL from environment."""
     url = os.getenv("PGDATABASE_URL") or ""
-    if url is not None and url != "":
+    if url:
         return url
-    from coze_workload_identity import Client
     try:
+        from coze_workload_identity import Client
         client = Client()
         env_vars = client.get_project_env_vars()
         client.close()
@@ -29,12 +29,12 @@ def get_db_url() -> str:
                 url = env_var.value.replace("'", "'\\''")
                 return url
     except Exception as e:
-        logger.error(f"Error loading PGDATABASE_URL: {e}")
-        raise e
-    finally:
-        if url is None or url == "":
-            logger.error("PGDATABASE_URL is not set")
-    return url
+        logger.warning(f"Coze identity not available, falling back to local SQLite: {e}")
+    
+    sqlite_dir = os.getenv("COZE_WORKSPACE_PATH", ".")
+    os.makedirs(sqlite_dir, exist_ok=True)
+    sqlite_path = os.path.join(sqlite_dir, "app.db")
+    return os.getenv("DATABASE_URL", f"sqlite:///{sqlite_path}")
 _engine = None
 _SessionLocal = None
 
@@ -43,18 +43,22 @@ def _create_engine_with_retry():
     if url is None or url == "":
         logger.error("PGDATABASE_URL is not set")
         raise ValueError("PGDATABASE_URL is not set")
-    size = 100
-    overflow = 100
-    recycle = 1800
-    timeout = 30
-    engine = create_engine(
-        url,
-        pool_size=size,
-        max_overflow=overflow,
-        pool_pre_ping=True,
-        pool_recycle=recycle,
-        pool_timeout=timeout,
-    )
+    
+    if url.startswith("sqlite"):
+        engine = create_engine(url, connect_args={"check_same_thread": False})
+    else:
+        size = 100
+        overflow = 100
+        recycle = 1800
+        timeout = 30
+        engine = create_engine(
+            url,
+            pool_size=size,
+            max_overflow=overflow,
+            pool_pre_ping=True,
+            pool_recycle=recycle,
+            pool_timeout=timeout,
+        )
     # 验证连接，带重试
     start_time = time.time()
     last_error = None
