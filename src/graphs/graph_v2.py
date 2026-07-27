@@ -22,16 +22,15 @@ def route_by_mode(state: ModeRouterInput) -> str:
     """
     根据 generation_mode 路由到不同节点
     """
-    mode = state.generation_mode
-    if mode == "weekly_plan":
-        return "周计划"
-    elif mode == "daily_script":
-        return "每日脚本"
-    elif mode == "adjust_script":
-        return "重写脚本"
-    else:
-        # 默认走每日脚本
-        return "每日脚本"
+    routes = {
+        "weekly_plan": "周计划",
+        "daily_script": "每日脚本",
+        "adjust_script": "重写脚本",
+    }
+    try:
+        return routes[state.generation_mode]
+    except KeyError as exc:
+        raise ValueError(f"不支持的 generation_mode: {state.generation_mode}") from exc
 
 
 # 创建状态图

@@ -1,19 +1,83 @@
-node_modules
-dist
-.DS_Store
-*.swp
-.git/*
-__pycache__/
-*.pyc
-.venv
-*.o
-*.a
-/vendor
-*.egg-info/
-/.env
+# -----------------------------------------------------------------------------
+# 环境变量与敏感凭据 (ENV & Secrets)
+# -----------------------------------------------------------------------------
 .env
-.cozeproj/reduction
+.env.*
+!.env.example
 
+# -----------------------------------------------------------------------------
+# Python & 虚拟环境 (Python & Virtual Environments)
+# -----------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# 虚拟环境
+.venv/
+venv/
+ENV/
+env/
+
+# 测试与代码分析缓存
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# -----------------------------------------------------------------------------
+# 临时测试日志与结果产物 (Logs & Test Artifacts)
+# -----------------------------------------------------------------------------
+*.log
+logs/
+docs/test_result.json
+docs/test_run.log
+
+# -----------------------------------------------------------------------------
+# IDE 与编辑器配置文件 (IDEs & Editors)
+# -----------------------------------------------------------------------------
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# -----------------------------------------------------------------------------
+# Coze & CodeGraph 平台与工具目录
+# -----------------------------------------------------------------------------
+.coze/
+.cozeproj/
+.preview/
+.codegraph/
+
+# -----------------------------------------------------------------------------
+# 媒体与大二进制文件 (Media & Large Binaries)
+# -----------------------------------------------------------------------------
 # 视频文件
 *.mp4
 *.avi
@@ -30,26 +94,16 @@ __pycache__/
 *.rmvb
 *.vob
 
-# 归档文件
+# 压缩归档文件
 *.iso
 *.dmg
 *.rar
 *.zip
 *.gz
+*.tar
+*.7z
 
-# 文档类也默认加入
-*.pdf
-*.docx
-*.doc
-*.xlsx
-*.xls
-*.ppt
-*.pptx
-*.xlsx
-*.csv
-
-# Preview files
-.preview
-
-# CodeGraph index
-.codegraph
+# 数据库文件
+*.db
+*.sqlite
+*.sqlite3
