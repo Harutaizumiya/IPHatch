@@ -1,12 +1,14 @@
 """LLM 节点共享的配置、模板和结构化输出处理。"""
+import inspect
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Optional, TypeVar
 
 from jinja2 import StrictUndefined, Template
 from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
@@ -74,24 +76,42 @@ def parse_structured_response(text: str, model: type[ResponseModel]) -> Response
         raise LLMOutputError(f"LLM 输出不符合 {model.__name__}: {exc}") from exc
 
 
+def _client_accepts_config(client: Any) -> bool:
+    """检测 client.invoke 是否接受 config 形参（DeepSeekClientAdapter 支持，CozeLLMClient 回退不支持）。"""
+    try:
+        sig = inspect.signature(client.invoke)
+    except (ValueError, TypeError):
+        return False
+    return "config" in sig.parameters
+
+
 def invoke_structured(
     client: Any,
     messages: list[Any],
     llm_config: dict[str, Any],
     response_model: type[ResponseModel],
     max_attempts: int = 2,
+    config: Optional[RunnableConfig] = None,
 ) -> ResponseModel:
-    """调用模型并校验输出；仅在结构错误时要求模型自行修复一次。"""
+    """调用模型并校验输出；仅在结构错误时要求模型自行修复一次。
+
+    config 透传给底层 ChatModel，使 LangGraph stream_mode="messages" 的 token 回调能触发。
+    若 client 不接受 config 形参（CozeLLMClient 回退场景），则不传。
+    """
     attempt_messages = list(messages)
     last_error: Exception | None = None
+    accepts_config = _client_accepts_config(client)
 
     for attempt in range(1, max_attempts + 1):
-        response = client.invoke(
-            messages=attempt_messages,
-            model=llm_config.get("model", "doubao-seed-1-8-251228"),
-            temperature=llm_config.get("temperature", 0.7),
-            max_completion_tokens=llm_config.get("max_completion_tokens", 4000),
-        )
+        invoke_kwargs = {
+            "messages": attempt_messages,
+            "model": llm_config.get("model", "doubao-seed-1-8-251228"),
+            "temperature": llm_config.get("temperature", 0.7),
+            "max_completion_tokens": llm_config.get("max_completion_tokens", 4000),
+        }
+        if accepts_config and config is not None:
+            invoke_kwargs["config"] = config
+        response = client.invoke(**invoke_kwargs)
         try:
             return parse_structured_response(response_text(response.content), response_model)
         except LLMOutputError as exc:

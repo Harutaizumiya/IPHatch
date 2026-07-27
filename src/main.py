@@ -1,4 +1,5 @@
 import argparse
+import os
 import asyncio
 import json
 import threading
@@ -15,6 +16,7 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph, END
 from langgraph.graph.state import CompiledStateGraph
+from pydantic import BaseModel
 from coze_coding_utils.runtime_ctx.context import new_context, Context
 from coze_coding_utils.helper import graph_helper
 from coze_coding_utils.log.node_log import LOG_FILE
@@ -55,6 +57,50 @@ from coze_coding_utils.log.loop_trace import init_run_config, init_agent_config
 
 # 超时配置常量
 TIMEOUT_SECONDS = 900  # 15分钟
+
+
+def _extract_message_delta(msg_chunk: Any) -> str:
+    """从 LangGraph messages stream 的 AIMessageChunk 提取文本 delta。
+
+    chunk.content 可能是 str 或 list[block]。空 delta（think/role token）返回空串。
+    """
+    content = getattr(msg_chunk, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+        return "".join(parts)
+    return ""
+
+
+def _normalize_product(v: Any) -> Any:
+    """递归把 Pydantic BaseModel 转 dict，保持 JSON 可序列化。"""
+    if isinstance(v, BaseModel):
+        return v.model_dump()
+    if isinstance(v, list):
+        return [_normalize_product(i) for i in v]
+    if isinstance(v, dict):
+        return {k: _normalize_product(vv) for k, vv in v.items()}
+    return v
+
+
+def _extract_product(state: Any) -> Dict[str, Any]:
+    """从 graph values 模式的最终 state 提取产物字段（weekly_plan / daily_script）。
+
+    state 可能包含 input 字段，这里只保留与 GraphOutput 对齐的产物键，
+    保持与原 WorkflowStreamRunner 的 workflow_end.output 结构一致。
+    节点返回的是 Pydantic 实例，需递归 model_dump 成 dict，否则 json.dumps
+    会用 default=str 把它序列化成 repr 字符串。
+    """
+    if not isinstance(state, dict):
+        return {}
+    return {k: _normalize_product(state[k]) for k in ("weekly_plan", "daily_script") if k in state}
+
 
 class GraphService:
     def __init__(self):
@@ -166,6 +212,92 @@ class GraphService:
                     yield self._sse_event(chunk)
         finally:
             # 清理任务记录
+            self.running_tasks.pop(run_id, None)
+            cozeloop.flush()
+
+    # 流式运行（SSE 格式化 + 真实 LLM token）：HTTP 路由专用
+    # 绕过 WorkflowStreamRunner，直接 graph.astream(stream_mode=["messages","values"])，
+    # 产出 workflow_start / llm_token / workflow_end 三类事件，与原协议兼容。
+    async def stream_sse_with_tokens(self, payload: Dict[str, Any], ctx=None) -> AsyncGenerator[str, None]:
+        if ctx is None:
+            ctx = new_context(method="stream_sse_with_tokens")
+        run_id = ctx.run_id
+        logger.info(f"Starting token stream with run_id: {run_id}")
+        graph = self._get_graph(ctx)
+        run_config = init_run_config(graph, ctx)
+
+        event_id = 0
+        started_at = time.time()
+        final_state: Dict[str, Any] = {}
+
+        def _ts() -> int:
+            return int(time.time() * 1000)
+
+        try:
+            # workflow_start（与原协议一致）
+            event_id += 1
+            yield self._sse_event({
+                "type": "workflow_start",
+                "timestamp": _ts(),
+                "log_id": "",
+                "run_id": run_id,
+            }, event_id)
+
+            async for mode, chunk in graph.astream(
+                payload,
+                stream_mode=["messages", "values"],
+                config=run_config,
+                context=ctx,
+            ):
+                if mode == "messages":
+                    msg_chunk, metadata = chunk
+                    delta = _extract_message_delta(msg_chunk)
+                    if delta:
+                        event_id += 1
+                        yield self._sse_event({
+                            "type": "llm_token",
+                            "timestamp": _ts(),
+                            "log_id": "",
+                            "run_id": run_id,
+                            "node": metadata.get("langgraph_node") if isinstance(metadata, dict) else None,
+                            "delta": delta,
+                        }, event_id)
+                elif mode == "values":
+                    if isinstance(chunk, dict):
+                        final_state = chunk
+
+            # workflow_end（提取产物字段，保持与原协议 output 结构一致）
+            event_id += 1
+            yield self._sse_event({
+                "type": "workflow_end",
+                "timestamp": _ts(),
+                "log_id": "",
+                "run_id": run_id,
+                "output": _extract_product(final_state),
+                "time_cost_ms": int((time.time() - started_at) * 1000),
+            }, event_id)
+        except asyncio.CancelledError:
+            logger.info(f"Token stream {run_id} was cancelled")
+            raise
+        except Exception as e:
+            err = self.error_classifier.classify(
+                e, {"node_name": "stream_sse_with_tokens", "run_id": run_id}
+            )
+            logger.error(
+                f"Error in stream_sse_with_tokens: [{err.code}] {err.message}\n"
+                f"Category: {err.category.name}\n"
+                f"Traceback:\n{extract_core_stack()}"
+            )
+            event_id += 1
+            yield self._sse_event({
+                "type": "error",
+                "timestamp": _ts(),
+                "log_id": "",
+                "run_id": run_id,
+                "error_code": err.code,
+                "error_message": err.message,
+            }, event_id)
+        finally:
             self.running_tasks.pop(run_id, None)
             cozeloop.flush()
 
@@ -461,6 +593,9 @@ async def http_stream_run(request: Request):
         ctx.run_id = upstream_run_id
     workflow_stream_mode = request.headers.get(HEADER_X_WORKFLOW_STREAM_MODE, "").lower()
     workflow_debug = workflow_stream_mode == "debug"
+    # tokens 模式：绕过 WorkflowStreamRunner，直接 astream(stream_mode=["messages","values"])
+    # 暴露真实 LLM token，供后端 LangGraphClient 实现 onDelta（见迁移计划 4.5）
+    expose_tokens = workflow_stream_mode == "tokens"
     request_context.set(ctx)
     raw_body = await request.body()
     try:
@@ -494,6 +629,9 @@ async def http_stream_run(request: Request):
             error_classifier=service.error_classifier,
             register_task_func=_register_task,
         )
+    elif expose_tokens and not is_agent:
+        # 自部署 token 流路径，直接用 service.stream_sse_with_tokens
+        stream_generator = service.stream_sse_with_tokens(payload=payload, ctx=ctx)
     else:
         stream_generator = workflow_stream_handler(
             payload=payload,
@@ -630,8 +768,9 @@ def start_http_server(port):
     if graph_helper.is_dev_env():
         reload = True
 
-    logger.info(f"Start HTTP Server, Port: {port}, Workers: {workers}")
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=reload, workers=workers)
+    host = os.getenv("HOST", "127.0.0.1")
+    logger.info(f"Start HTTP Server, Host: {host}, Port: {port}, Workers: {workers}")
+    uvicorn.run("main:app", host=host, port=port, reload=reload, workers=workers)
 
 if __name__ == "__main__":
     args = parse_args()

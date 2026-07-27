@@ -48,7 +48,7 @@ def weekly_plan_node(
         HumanMessage(content=user_prompt)
     ]
     
-    result = invoke_structured(client, messages, llm_config, WeeklyPlanNodeOutput)
+    result = invoke_structured(client, messages, llm_config, WeeklyPlanNodeOutput, config=config)
     if len(result.weekly_plan) != state.plan_days:
         raise ValueError(
             f"模型返回 {len(result.weekly_plan)} 条计划，预期 {state.plan_days} 条"

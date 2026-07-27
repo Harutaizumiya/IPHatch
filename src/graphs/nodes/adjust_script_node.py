@@ -52,4 +52,4 @@ def adjust_script_node(
         HumanMessage(content=user_prompt)
     ]
     
-    return invoke_structured(client, messages, llm_config, AdjustScriptNodeOutput)
+    return invoke_structured(client, messages, llm_config, AdjustScriptNodeOutput, config=config)

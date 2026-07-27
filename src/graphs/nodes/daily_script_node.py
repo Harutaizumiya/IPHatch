@@ -48,4 +48,4 @@ def daily_script_node(
         HumanMessage(content=user_prompt)
     ]
     
-    return invoke_structured(client, messages, llm_config, DailyScriptNodeOutput)
+    return invoke_structured(client, messages, llm_config, DailyScriptNodeOutput, config=config)

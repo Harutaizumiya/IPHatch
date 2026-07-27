@@ -6,6 +6,7 @@
 import os
 from typing import Any, List, Optional
 from dotenv import load_dotenv
+from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from coze_coding_dev_sdk import LLMClient as CozeLLMClient
 
@@ -27,7 +28,8 @@ class DeepSeekClientAdapter:
         messages: List[Any],
         model: Optional[str] = None,
         temperature: float = 0.7,
-        max_completion_tokens: int = 4000
+        max_completion_tokens: int = 4000,
+        config: Optional[RunnableConfig] = None,
     ) -> Any:
         # 优先读取环境变量 DEEPSEEK_MODEL
         env_model = os.getenv("DEEPSEEK_MODEL")
@@ -43,9 +45,13 @@ class DeepSeekClientAdapter:
             openai_api_key=self.api_key,
             openai_api_base=self.base_url,
             temperature=temperature,
-            max_tokens=max_completion_tokens
+            max_tokens=max_completion_tokens,
+            # 必须开启 streaming，on_llm_new_token 才会逐 token 触发；
+            # 否则 LangGraph stream_mode="messages" 拿不到文本 delta（见迁移计划 D9）
+            streaming=True,
         )
-        return llm.invoke(messages)
+        # 透传 RunnableConfig，使 LangGraph 的 stream_mode="messages" token 回调能触发
+        return llm.invoke(messages, config=config) if config is not None else llm.invoke(messages)
 
 
 def get_llm_client(ctx=None, default_model: str = "deepseek-v4") -> Any:
