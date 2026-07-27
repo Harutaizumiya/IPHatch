@@ -1,0 +1,39 @@
+# LangGraph 自部署编排
+# 包含 postgres（checkpointer 持久化）+ langgraph 服务
+# .env 提供 DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL / DEEPSEEK_MODEL
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: langgraph
+      POSTGRES_USER: lg
+      POSTGRES_PASSWORD: lgpass
+    volumes:
+      - lg-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lg -d langgraph"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # 不对外暴露端口，仅容器内可达
+
+  langgraph:
+    build: .
+    image: langgraph-self-hosted:latest
+    ports:
+      - "5050:5050"
+    environment:
+      HOST: 0.0.0.0
+      # DeepSeek LLM 凭据从宿主 .env 读入
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
+      # Postgres checkpointer（绕过 coze_workload_identity，直连本编排的 pg）
+      PGDATABASE_URL: postgresql://lg:lgpass@postgres:5432/langgraph
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  lg-pgdata:
